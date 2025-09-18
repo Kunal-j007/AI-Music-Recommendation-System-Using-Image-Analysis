@@ -1,0 +1,163 @@
+import os
+import tkinter as tk
+from tkinter import filedialog, ttk
+from PIL import Image, ImageTk
+from google.cloud import vision
+from googletrans import Translator
+import spotipy
+from spotipy.oauth2 import SpotifyClientCredentials
+import webbrowser
+import yt_dlp
+
+# Set your Google Vision key path
+os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = r"C:\\Users\\Asus\\Documents\\imagetosongapp-457716-2e16489b4359.json"
+
+# Spotify credentials
+SPOTIPY_CLIENT_ID = '1a11669020d34e40bfe77d2ef7312d39'
+SPOTIPY_CLIENT_SECRET = '9e012dc3ab854181acf980d4bce92abd'
+
+# Setup API Clients
+vision_client = vision.ImageAnnotatorClient()
+translator = Translator()
+spotify = spotipy.Spotify(auth_manager=SpotifyClientCredentials(
+    client_id=SPOTIPY_CLIENT_ID,
+    client_secret=SPOTIPY_CLIENT_SECRET
+))
+
+class ImageToSongApp:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("Image to Song (Smart Detection)")
+        self.root.configure(bg="#1e1e2f")
+        self.create_widgets()
+
+    def create_widgets(self):
+        tk.Label(self.root, text="Upload an image to get song recommendations.",
+                 font=("Helvetica", 14), bg="#1e1e2f", fg="white").pack(pady=10)
+
+        tk.Label(self.root, text="Select Language:", font=("Helvetica", 12),
+                 bg="#1e1e2f", fg="white").pack()
+
+        self.lang_selection = ttk.Combobox(self.root, values=["English", "Tamil", "Hindi"])
+        self.lang_selection.set("English")
+        self.lang_selection.pack(pady=5)
+
+        self.upload_btn = tk.Button(self.root, text="Upload Image", command=self.upload_image,
+                                    font=("Helvetica", 12), bg="#6c5ce7", fg="white")
+        self.upload_btn.pack(pady=10)
+
+        self.image_label = tk.Label(self.root, bg="#1e1e2f")
+        self.image_label.pack(pady=10)
+
+        self.detected_label = tk.Label(self.root, text="", font=("Helvetica", 14),
+                                       bg="#1e1e2f", fg="white")
+        self.detected_label.pack(pady=5)
+
+        self.translated_label = tk.Label(self.root, text="", font=("Helvetica", 14),
+                                         bg="#1e1e2f", fg="white")
+        self.translated_label.pack(pady=5)
+
+        self.songs_table = ttk.Treeview(self.root, columns=("Platform", "Song", "Artist", "Link"), show='headings', height=10)
+        self.songs_table.heading("Platform", text="Platform")
+        self.songs_table.heading("Song", text="Song")
+        self.songs_table.heading("Artist", text="Artist")
+        self.songs_table.heading("Link", text="Link")
+        self.songs_table.pack(pady=10)
+
+        self.songs_table.bind("<Double-1>", self.open_link_on_click)
+
+    def upload_image(self):
+        file_path = filedialog.askopenfilename()
+        if not file_path:
+            return
+
+        with open(file_path, 'rb') as img_file:
+            content = img_file.read()
+
+        image = vision.Image(content=content)
+        response = vision_client.label_detection(image=image)
+        labels = response.label_annotations
+
+        if not labels:
+            self.detected_label.configure(text="Could not detect anything.")
+            return
+
+        main_label = labels[0].description
+        self.display_image(Image.open(file_path))
+        self.detected_label.configure(text=f"Detected: {main_label}")
+
+        self.translate_and_get_songs(main_label)
+
+    def display_image(self, img):
+        img.thumbnail((300, 300))
+        self.img_tk = ImageTk.PhotoImage(img)
+        self.image_label.configure(image=self.img_tk)
+
+    def translate_and_get_songs(self, word):
+        lang = self.lang_selection.get().lower()
+        translated_word = self.translate_word(word, lang)
+        self.translated_label.configure(text=f"Translated: {translated_word}")
+        self.get_song_recommendations(translated_word, lang)
+
+    def translate_word(self, word, lang):
+        lang_code = {"english": "en", "tamil": "ta", "hindi": "hi"}.get(lang, "en")
+        translated = translator.translate(word, dest=lang_code)
+        return translated.text
+
+    def get_song_recommendations(self, keyword, lang):
+        market = "IN" if lang in ["tamil", "hindi"] else "US"
+        query = f"{keyword}"
+
+        self.songs_table.delete(*self.songs_table.get_children())
+        matches = []
+
+        try:
+            results = spotify.search(q=query, limit=20, type="track", market=market)
+            for track in results['tracks']['items']:
+                name = track['name']
+                if keyword.lower() in name.lower():
+                    artist = ', '.join(a['name'] for a in track['artists'])
+                    url = track['external_urls']['spotify']
+                    matches.append(("Spotify", name, artist, url))
+                    if len(matches) == 5:
+                        break
+        except Exception as e:
+            print("Spotify error:", e)
+
+        for song in matches:
+            self.songs_table.insert("", "end", values=song)
+
+        self.search_youtube_fallback(keyword, lang, 5)
+
+    def search_youtube_fallback(self, keyword, lang, count):
+        youtube_query = f"{keyword} {lang} song"
+        options = {
+            'quiet': True,
+            'skip_download': True,
+            'extract_flat': True,
+            'force_generic_extractor': True,
+            'default_search': 'ytsearch',
+            'noplaylist': True
+        }
+
+        try:
+            with yt_dlp.YoutubeDL(options) as ydl:
+                search_results = ydl.extract_info(f"ytsearch{count}:{youtube_query}", download=False)
+                for entry in search_results.get('entries', []):
+                    title = entry.get('title', 'Unknown Song')
+                    video_id = entry.get('id')
+                    url = f"https://www.youtube.com/watch?v={video_id}"
+                    self.songs_table.insert("", "end", values=("YouTube", title, "Unknown Artist", url))
+        except Exception as e:
+            print("YouTube (yt_dlp) error:", e)
+
+    def open_link_on_click(self, event):
+        selected_item = self.songs_table.selection()
+        if selected_item:
+            url = self.songs_table.item(selected_item[0], "values")[3]
+            webbrowser.open_new_tab(url)
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    app = ImageToSongApp(root)
+    root.mainloop()
